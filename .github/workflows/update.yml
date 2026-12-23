@@ -2,8 +2,8 @@ name: Update Football Stats
 
 on:
   schedule:
-    - cron: '0 6 * * *' # Ogni mattina alle 06:00 UTC (07:00 ora italiana)
-  workflow_dispatch: # Ti permette anche di lanciarlo a mano quando vuoi
+    - cron: '0 6 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -34,20 +34,65 @@ jobs:
               { code: "BL1", name: "Bundesliga" },
               { code: "FL1", name: "Ligue 1" }
             ];
+            async function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
             async function run() {
               const result = { updatedAt: new Date().toISOString(), leagues: {} };
+              const headers = { "X-Auth-Token": process.env.API_KEY };
+
               for (const l of leagues) {
-                const headers = { "X-Auth-Token": process.env.API_KEY };
                 const sRes = await fetch(`https://api.football-data.org/v4/competitions/${l.code}/standings`, { headers });
                 const sData = await sRes.json();
-                const mRes = await fetch(`https://api.football-data.org/v4/competitions/${l.code}/matches?status=FINISHED,SCHEDULED&limit=10`, { headers });
+                await sleep(6500);
+
+                const mRes = await fetch(`https://api.football-data.org/v4/competitions/${l.code}/matches`, { headers });
                 const mData = await mRes.json();
+                await sleep(6500);
+
+                const scRes = await fetch(`https://api.football-data.org/v4/competitions/${l.code}/scorers?limit=10`, { headers });
+                const scData = await scRes.json();
+                await sleep(6500);
+
+                const allMatches = mData.matches || [];
+                const finished = allMatches.filter(m => m.status === "FINISHED");
+                const scheduled = allMatches.filter(m => m.status === "SCHEDULED" || m.status === "TIMED").slice(0, 15);
+
+                // Calcolo statistiche per schedine (Over 2.5, BTTS, Forma, Media Gol)
+                const teamStats = {};
+                finished.forEach(m => {
+                  const hId = m.homeTeam.id;
+                  const aId = m.awayTeam.id;
+                  const hG = m.score?.fullTime?.home ?? 0;
+                  const aG = m.score?.fullTime?.away ?? 0;
+                  const totalG = hG + aG;
+                  const isOver25 = totalG > 2.5;
+                  const isBtts = hG > 0 && aG > 0;
+
+                  [
+                    { id: hId, gf: hG, ga: aG, res: hG > aG ? "W" : hG === aG ? "D" : "L" },
+                    { id: aId, gf: aG, ga: hG, res: aG > hG ? "W" : aG === hG ? "D" : "L" }
+                  ].forEach(t => {
+                    if (!teamStats[t.id]) {
+                      teamStats[t.id] = { played: 0, gf: 0, ga: 0, over25: 0, btts: 0, form: [] };
+                    }
+                    const s = teamStats[t.id];
+                    s.played++;
+                    s.gf += t.gf;
+                    s.ga += t.ga;
+                    if (isOver25) s.over25++;
+                    if (isBtts) s.btts++;
+                    s.form.push(t.res);
+                    if (s.form.length > 5) s.form.shift();
+                  });
+                });
+
                 result.leagues[l.code] = {
                   name: l.name,
                   standings: sData.standings?.[0]?.table || [],
-                  matches: (mData.matches || []).slice(-10)
+                  upcoming: scheduled,
+                  recent: finished.slice(-10).reverse(),
+                  scorers: scData.scorers || [],
+                  teamStats
                 };
-                await new Promise(r => setTimeout(r, 7000)); // Rispetta il limite free di 10 chiamate/minuto
               }
               fs.writeFileSync("data/stats.json", JSON.stringify(result, null, 2));
             }
@@ -59,4 +104,4 @@ jobs:
           git config user.name "Illumination Bot"
           git config user.email "bot@illumination-stats.local"
           git add data/stats.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento giornaliero statistiche" && git push)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Aggiornamento giornaliero v2" && git push)
